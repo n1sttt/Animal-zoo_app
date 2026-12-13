@@ -2,6 +2,8 @@
 import os
 import random
 import sqlite3
+import requests
+from urllib.parse import quote
 from datetime import date
 
 import telebot
@@ -152,6 +154,51 @@ def get_collection(user_id):
     return [row[0] for row in cursor.fetchall()]
 
 
+# Інформація з Wikipedia API
+def get_wikipedia_info(animal_name):
+    wiki_titles = {
+        "аксолотль": "Аксолотль",
+        "кролик": "Кролик",
+        "пінгвін": "Пінгвіни",
+        "лев": "Лев",
+        "коала": "Коала"
+    }
+
+    title = wiki_titles.get(animal_name.casefold())
+
+    if not title:
+        return None
+
+    url = (
+        "https://uk.wikipedia.org/api/rest_v1/page/summary/"
+        + quote(title)
+    )
+
+    try:
+        response = requests.get(
+            url,
+            headers={"User-Agent": "ZooHelper/1.0"},
+            timeout=10
+        )
+
+        if response.status_code != 200:
+            return None
+
+        data = response.json()
+
+        return {
+            "title": data.get("title", animal_name),
+            "description": data.get("extract", "Опис відсутній."),
+            "link": data.get("content_urls", {})
+                       .get("desktop", {})
+                       .get("page", "")
+        }
+
+    except requests.RequestException:
+        return None
+
+
+# Показ інформації про тварину
 def show_animal(message, animal):
     user_id = message.from_user.id
     add_to_collection(user_id, animal["name"])
@@ -167,7 +214,6 @@ def show_animal(message, animal):
 
     bot.send_message(message.chat.id, text)
 
-
 # Головне меню
 def main_menu(message):
     keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
@@ -176,12 +222,12 @@ def main_menu(message):
     keyboard.row("⚖️ Порівняти", "❤️ Улюблені")
     keyboard.row("🔎 Вгадай тварину", "🦁 Колекція")
     keyboard.row("🌟 Тварина дня", "🧠 Вікторина")
+    keyboard.row("🌐 Дізнатися більше")
     keyboard.row("🏆 Мій рекорд", "ℹ️ Про проєкт")
 
     bot.send_message(
         message.chat.id,
-        "Вітаю у ZooHelper! 🐾\n\n"
-        "Обирай, що хочеш зробити:",
+        "Вітаю у ZooHelper! 🐾\n\nОбирай, що хочеш зробити:",
         reply_markup=keyboard
     )
 
@@ -210,24 +256,25 @@ def help_command(message):
         "/quiz — коротка вікторина\n"
         "/challenge — вікторина з 5 питань\n"
         "/record — мій рекорд\n"
-        "/about — про проєкт"
+        "/about — про проєкт\n"
+        "/more — інформація з Wikipedia"
     )
 
 
 # Випадкова тварина
 @bot.message_handler(commands=["animal"])
 def animal_command(message):
-    a = random.choice(animals)
-    show_animal(message, a)
+    animal = random.choice(animals)
+    show_animal(message, animal)
 
 
-# Список тварин
+# Усі тварини
 @bot.message_handler(commands=["animals"])
 def animals_command(message):
     text = "🐾 Тварини нашого зоопарку:\n\n"
 
-    for i, a in enumerate(animals, start=1):
-        text += f"{i}. {a['name']}\n"
+    for i, animal in enumerate(animals, start=1):
+        text += f"{i}. {animal['name']}\n"
 
     bot.send_message(message.chat.id, text)
 
@@ -278,7 +325,7 @@ def compare_animals(message, name1, name2):
     if a1["name"] == a2["name"]:
         bot.send_message(
             message.chat.id,
-            "Обери двох різних тварин для порівняння."
+            "Обери двох різних тварин."
         )
         return
 
@@ -303,10 +350,10 @@ def compare_animals(message, name1, name2):
 def favorite_command(message):
     keyboard = types.InlineKeyboardMarkup()
 
-    for i, a in enumerate(animals):
+    for i, animal in enumerate(animals):
         keyboard.add(
             types.InlineKeyboardButton(
-                text=a["name"],
+                text=animal["name"],
                 callback_data=f"fav:{i}"
             )
         )
@@ -321,12 +368,12 @@ def favorite_command(message):
 @bot.callback_query_handler(func=lambda call: call.data.startswith("fav:"))
 def favorite_callback(call):
     index = int(call.data.split(":")[1])
-    a = animals[index]
+    animal = animals[index]
     user_id = call.from_user.id
 
     cursor.execute(
         "SELECT animal FROM favorites WHERE user_id = ? AND animal = ?",
-        (user_id, a["name"])
+        (user_id, animal["name"])
     )
 
     exists = cursor.fetchone()
@@ -334,15 +381,15 @@ def favorite_callback(call):
     if exists:
         cursor.execute(
             "DELETE FROM favorites WHERE user_id = ? AND animal = ?",
-            (user_id, a["name"])
+            (user_id, animal["name"])
         )
-        text = f"❌ {a['name']} видалено з улюблених."
+        text = f"❌ {animal['name']} видалено з улюблених."
     else:
         cursor.execute(
             "INSERT OR IGNORE INTO favorites VALUES (?, ?)",
-            (user_id, a["name"])
+            (user_id, animal["name"])
         )
-        text = f"❤️ {a['name']} додано до улюблених!"
+        text = f"❤️ {animal['name']} додано до улюблених!"
 
     db.commit()
     bot.answer_callback_query(call.id, text)
@@ -368,11 +415,10 @@ def myfavorites_command(message):
 
     text = "❤️ Твої улюблені тварини:\n\n"
 
-    for a in favorites:
-        text += f"🐾 {a}\n"
+    for animal in favorites:
+        text += f"🐾 {animal}\n"
 
     bot.send_message(message.chat.id, text)
-
 
 # Гра «Вгадай тварину»
 def start_guess(message):
@@ -380,14 +426,14 @@ def start_guess(message):
     animal_index = random.randrange(len(animals))
 
     guess_games[user_id] = animal_index
-    a = animals[animal_index]
+    animal = animals[animal_index]
 
     text = (
         "🔎 Вгадай тварину за трьома підказками!\n\n"
-        f"1️⃣ {a['hints'][0]}\n"
-        f"2️⃣ {a['hints'][1]}\n"
-        f"3️⃣ {a['hints'][2]}\n\n"
-        "Яка це тварина?"
+        f"1️⃣ {animal['hints'][0]}\n"
+        f"2️⃣ {animal['hints'][1]}\n"
+        f"3️⃣ {animal['hints'][2]}\n\n"
+        "Обери правильну відповідь:"
     )
 
     options = list(range(len(animals)))
@@ -395,15 +441,13 @@ def start_guess(message):
 
     keyboard = types.InlineKeyboardMarkup(row_width=2)
 
-    buttons = [
-        types.InlineKeyboardButton(
-            text=animals[i]["name"],
-            callback_data=f"guess:{user_id}:{animal_index}:{i}"
+    for i in options:
+        keyboard.add(
+            types.InlineKeyboardButton(
+                text=animals[i]["name"],
+                callback_data=f"guess:{user_id}:{animal_index}:{i}"
+            )
         )
-        for i in options
-    ]
-
-    keyboard.add(*buttons)
 
     bot.send_message(
         message.chat.id,
@@ -443,10 +487,13 @@ def guess_callback(call):
     del guess_games[user_id]
 
     if correct_index == answer_index:
-        a = animals[correct_index]
-        add_to_collection(user_id, a["name"])
+        animal = animals[correct_index]
+        add_to_collection(user_id, animal["name"])
 
-        text = f"🎉 Правильно! Це {a['name']}!\n\nТварину додано до колекції."
+        text = (
+            f"🎉 Правильно! Це {animal['name']}!\n\n"
+            "Тварину додано до колекції."
+        )
     else:
         text = (
             "❌ Неправильно!\n"
@@ -454,11 +501,13 @@ def guess_callback(call):
         )
 
     bot.answer_callback_query(call.id)
+
     bot.edit_message_reply_markup(
         call.message.chat.id,
         call.message.message_id,
         reply_markup=None
     )
+
     bot.send_message(call.message.chat.id, text)
 
 
@@ -478,11 +527,11 @@ def collection_command(message):
 
     text = "🦁 Твоя колекція:\n\n"
 
-    for a in animals:
-        if a["name"] in collected:
-            text += f"✅ {a['name']}\n"
+    for animal in animals:
+        if animal["name"] in collected:
+            text += f"✅ {animal['name']}\n"
         else:
-            text += f"🔒 ???\n"
+            text += "🔒 ???\n"
 
     text += f"\nВідкрито: {len(collected)} з {len(animals)}"
 
@@ -495,15 +544,15 @@ def daily_command(message):
     today = date.today().toordinal()
     index = today % len(animals)
 
-    a = animals[index]
-    add_to_collection(message.from_user.id, a["name"])
+    animal = animals[index]
+    add_to_collection(message.from_user.id, animal["name"])
 
     bot.send_message(
         message.chat.id,
-        f"🌟 Тварина дня — {a['name']}!\n\n"
-        f"🌍 Середовище: {a['habitat']}\n"
-        f"🍃 Харчування: {a['food']}\n"
-        f"💡 Цікавий факт: {a['fact']}\n\n"
+        f"🌟 Тварина дня — {animal['name']}!\n\n"
+        f"🌍 Середовище: {animal['habitat']}\n"
+        f"🍃 Харчування: {animal['food']}\n"
+        f"💡 Цікавий факт: {animal['fact']}\n\n"
         "Цю тварину додано до твоєї колекції!"
     )
 
@@ -512,13 +561,14 @@ def daily_command(message):
 @bot.message_handler(commands=["quiz"])
 def quiz_command(message):
     animal_index = random.randrange(len(animals))
-    correct_index = animal_index
 
-    options = random.sample(
-        [i for i in range(len(animals)) if i != correct_index],
-        2
-    )
-    options.append(correct_index)
+    options = [
+        i for i in range(len(animals))
+        if i != animal_index
+    ]
+
+    options = random.sample(options, 2)
+    options.append(animal_index)
     random.shuffle(options)
 
     keyboard = types.InlineKeyboardMarkup()
@@ -553,11 +603,13 @@ def quiz_callback(call):
         )
 
     bot.answer_callback_query(call.id)
+
     bot.edit_message_reply_markup(
         call.message.chat.id,
         call.message.message_id,
         reply_markup=None
     )
+
     bot.send_message(call.message.chat.id, text)
 
 
@@ -593,12 +645,14 @@ def send_challenge_question(chat_id, user_id):
 
     step = game["step"]
     animal_index = game["questions"][step]
-    a = animals[animal_index]
+    animal = animals[animal_index]
 
-    options = random.sample(
-        [i for i in range(len(animals)) if i != animal_index],
-        2
-    )
+    options = [
+        i for i in range(len(animals))
+        if i != animal_index
+    ]
+
+    options = random.sample(options, 2)
     options.append(animal_index)
     random.shuffle(options)
 
@@ -615,14 +669,15 @@ def send_challenge_question(chat_id, user_id):
     bot.send_message(
         chat_id,
         f"🏆 Питання {step + 1}/5\n\n"
-        f"Де живе тварина: {a['name']}?",
+        f"Де живе тварина: {animal['name']}?",
         reply_markup=keyboard
     )
-
-
+    
+# Обробка відповідей у вікторині
 @bot.callback_query_handler(func=lambda call: call.data.startswith("ch:"))
 def challenge_callback(call):
     data = call.data.split(":")
+
     user_id = int(data[1])
     step = int(data[2])
     answer_index = int(data[3])
@@ -657,6 +712,7 @@ def challenge_callback(call):
         )
 
     bot.answer_callback_query(call.id)
+
     bot.edit_message_reply_markup(
         call.message.chat.id,
         call.message.message_id,
@@ -668,6 +724,7 @@ def challenge_callback(call):
     if game["step"] < 5:
         bot.send_message(call.message.chat.id, result)
         send_challenge_question(call.message.chat.id, user_id)
+
     else:
         score = game["score"]
 
@@ -675,6 +732,7 @@ def challenge_callback(call):
             "SELECT score FROM records WHERE user_id = ?",
             (user_id,)
         )
+
         old_record = cursor.fetchone()
 
         if old_record is None:
@@ -683,12 +741,14 @@ def challenge_callback(call):
                 (user_id, score)
             )
             new_record = True
+
         elif score > old_record[0]:
             cursor.execute(
                 "UPDATE records SET score = ? WHERE user_id = ?",
                 (score, user_id)
             )
             new_record = True
+
         else:
             new_record = False
 
@@ -697,7 +757,7 @@ def challenge_callback(call):
 
         text = (
             f"{result}\n\n"
-            f"🏆 Випробування завершено!\n"
+            "🏆 Випробування завершено!\n"
             f"Твій результат: {score}/5"
         )
 
@@ -720,7 +780,7 @@ def record_command(message):
     if result is None:
         bot.send_message(
             message.chat.id,
-            "🏆 Ти ще не проходив випробування.\n"
+            "🏆 Ти ще не проходила випробування.\n"
             "Спробуй команду /challenge!"
         )
     else:
@@ -743,13 +803,74 @@ def about_command(message):
     )
 
 
+# Додаткова інформація з Wikipedia
+@bot.message_handler(commands=["more"])
+def more_command(message):
+    keyboard = types.InlineKeyboardMarkup()
+
+    for i, animal in enumerate(animals):
+        keyboard.add(
+            types.InlineKeyboardButton(
+                text=animal["name"],
+                callback_data=f"wiki:{i}"
+            )
+        )
+
+    bot.send_message(
+        message.chat.id,
+        "🌐 Обери тварину, про яку хочеш дізнатися більше:",
+        reply_markup=keyboard
+    )
+
+
+@bot.callback_query_handler(
+    func=lambda call: call.data.startswith("wiki:")
+)
+def wiki_callback(call):
+    index = int(call.data.split(":")[1])
+    animal = animals[index]
+
+    bot.answer_callback_query(call.id)
+
+    bot.send_message(
+        call.message.chat.id,
+        f"🔎 Шукаю інформацію про {animal['name']}..."
+    )
+
+    info = get_wikipedia_info(animal["name"])
+
+    if info is None:
+        bot.send_message(
+            call.message.chat.id,
+            "Не вдалося отримати інформацію. Спробуй пізніше."
+        )
+        return
+
+    text = (
+        f"🌐 {info['title']}\n\n"
+        f"{info['description']}\n\n"
+    )
+
+    if info["link"]:
+        text += f"📖 Джерело: {info['link']}"
+
+    bot.send_message(
+        call.message.chat.id,
+        text,
+        disable_web_page_preview=True
+    )
+
+
 # Обробка кнопок головного меню
 @bot.message_handler(func=lambda message: True)
 def menu_handler(message):
     user_id = message.from_user.id
     text = message.text
 
-    # Якщо користувач вводить назви для порівняння
+    if not text:
+        return
+
+    # Очікування назв для порівняння
     if user_id in compare_waiting:
         del compare_waiting[user_id]
 
@@ -796,11 +917,13 @@ def menu_handler(message):
     elif text == "ℹ️ Про проєкт":
         about_command(message)
 
+    elif text == "🌐 Дізнатися більше":
+        more_command(message)
+
     else:
         bot.send_message(
             message.chat.id,
-            "Не зрозуміла команду. Натисни /start, "
-            "щоб відкрити меню."
+            "Не зрозуміла команду. Натисни /start, щоб відкрити меню."
         )
 
 
